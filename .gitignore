@@ -6,3 +6,12 @@ __pycache__/
 *.pkl
 *.bak
 *.pkl
+venv/
+__pycache__/
+mlflow.db
+mlartifacts/
+mlruns/
+uvicorn.log
+*.bak
+*.bak2
+.pytest_cache/

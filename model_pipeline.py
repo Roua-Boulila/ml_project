@@ -1,202 +1,174 @@
-"""
-model_pipeline.py
------------------
-Pipeline ML modulaire pour le dataset Adult Census Income.
-Prédiction : income <=50K (0) / >50K (1).
-
-Fonctions :
-    prepare_data()   -> charge et prétraite les données
-    train_model()    -> entraîne le Random Forest
-    evaluate_model() -> calcule les métriques
-    save_model()     -> sauvegarde avec joblib
-    load_model()     -> recharge un objet sauvegardé
-"""
-
 import os
-
 import joblib
 import numpy as np
 import pandas as pd
+
 from sklearn.compose import ColumnTransformer
+from sklearn.preprocessing import StandardScaler, OneHotEncoder
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.metrics import (
     accuracy_score,
-    confusion_matrix,
-    f1_score,
     precision_score,
     recall_score,
+    f1_score,
     roc_auc_score,
+    confusion_matrix,
 )
 from sklearn.model_selection import train_test_split
-from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
-COLUMNS = [
-    "age",
-    "workclass",
-    "fnlwgt",
-    "education",
-    "education-num",
-    "marital-status",
-    "occupation",
-    "relationship",
-    "race",
-    "sex",
-    "capital-gain",
-    "capital-loss",
-    "hours-per-week",
-    "native-country",
-    "income",
-]
+# --------------------------------------------------
+# 1. PREPARE DATA
+# --------------------------------------------------
 
 
 def prepare_data(path, test_size=0.20, random_state=42):
-    """Charge et prétraite le dataset Adult.
 
-    Étapes (identiques au notebook, section 4) :
-      1. '?' -> NaN puis NaN -> 'Unknown'
-      2. suppression des doublons
-      3. suppression de 'education' et 'fnlwgt'
-      4. regroupement de native-country (United-States / Other)
-         et des modalités rares de workclass
-      5. log1p sur capital-gain et capital-loss
-      6. split train/test stratifié
-      7. StandardScaler + OneHotEncoder (appris sur le train uniquement)
+    columns = [
+        "age",
+        "workclass",
+        "fnlwgt",
+        "education",
+        "education-num",
+        "marital-status",
+        "occupation",
+        "relationship",
+        "race",
+        "sex",
+        "capital-gain",
+        "capital-loss",
+        "hours-per-week",
+        "native-country",
+        "income",
+    ]
 
-    Args:
-        path (str): chemin vers le fichier adult.data.
-        test_size (float): proportion du jeu de test.
-        random_state (int): graine pour la reproductibilité.
+    df = pd.read_csv(path, names=columns, sep=",", skipinitialspace=True, na_values="?")
 
-    Returns:
-        tuple: (X_train, X_test, y_train, y_test, preprocessor)
-    """
-    if not os.path.exists(path):
-        raise FileNotFoundError(f"Fichier de données introuvable : {path}")
+    # Nettoyage
+    df.dropna(inplace=True)
 
-    df = pd.read_csv(path, names=COLUMNS, skipinitialspace=True)
+    # Suppression des colonnes non utilisées
+    df.drop(columns=["education", "fnlwgt"], inplace=True)
 
-    # 1) Valeurs manquantes
-    df = df.replace("?", np.nan)
-    for col in ["workclass", "occupation", "native-country"]:
-        df[col] = df[col].fillna("Unknown")
+    # Regroupement des catégories rares
+    for col in ["workclass", "native-country"]:
+        counts = df[col].value_counts()
+        rare_categories = counts[counts < 100].index
+        df[col] = df[col].replace(rare_categories, "Other")
 
-    # 2) Doublons
-    df = df.drop_duplicates()
-
-    # 3) Variables redondantes / inutiles
-    df = df.drop(columns=["education", "fnlwgt"])
-
-    # 4) Regroupement des modalités
-    df["native-country"] = np.where(
-        df["native-country"].eq("United-States"), "United-States", "Other"
-    )
-    counts = df["workclass"].value_counts()
-    rare = counts[counts < 100].index
-    df["workclass"] = df["workclass"].where(~df["workclass"].isin(rare), "Other")
-
-    # 5) Asymétrie
+    # Transformation logarithmique
     df["capital-gain"] = np.log1p(df["capital-gain"])
     df["capital-loss"] = np.log1p(df["capital-loss"])
 
-    # 6) Cible + split stratifié
+    # Encodage de la cible
     y = (df["income"] == ">50K").astype(int)
     X = df.drop(columns=["income"])
 
+    # Colonnes numériques et catégorielles
+    numeric_features = X.select_dtypes(include=["int64", "float64"]).columns.tolist()
+
+    categorical_features = X.select_dtypes(include=["object"]).columns.tolist()
+
+    # Préprocesseur
+    preprocessor = ColumnTransformer(
+        transformers=[
+            ("num", StandardScaler(), numeric_features),
+            ("cat", OneHotEncoder(handle_unknown="ignore"), categorical_features),
+        ]
+    )
+
+    # Séparation Train / Test
     X_train, X_test, y_train, y_test = train_test_split(
         X, y, test_size=test_size, random_state=random_state, stratify=y
     )
 
-    # 7) Encodage / scaling (fit sur le train uniquement : pas de fuite)
-    categorical_features = X.select_dtypes(
-        include=["object", "string"]
-    ).columns.tolist()
-    numeric_features = X.select_dtypes(include=np.number).columns.tolist()
-
-    preprocessor = ColumnTransformer(
-        transformers=[
-            ("num", StandardScaler(), numeric_features),
-            (
-                "cat",
-                OneHotEncoder(handle_unknown="ignore", sparse_output=False),
-                categorical_features,
-            ),
-        ]
-    )
-
+    # Fit sur Train et transformation de Train et Test
     X_train_p = preprocessor.fit_transform(X_train)
     X_test_p = preprocessor.transform(X_test)
-    feature_names = preprocessor.get_feature_names_out()
 
-    X_train_p = pd.DataFrame(X_train_p, columns=feature_names, index=X_train.index)
-    X_test_p = pd.DataFrame(X_test_p, columns=feature_names, index=X_test.index)
+    return (X_train_p, X_test_p, y_train, y_test, preprocessor)
 
-    return X_train_p, X_test_p, y_train, y_test, preprocessor
+
+# --------------------------------------------------
+# 2. TRAIN MODEL
+# --------------------------------------------------
 
 
 def train_model(
-    X_train,
-    y_train,
-    n_estimators=200,
-    max_depth=16,
-    min_samples_leaf=3,
-    random_state=42,
+    X_train, y_train, n_estimators=200, max_depth=16, min_samples_leaf=3, random_state=42
 ):
-    """Entraîne un Random Forest (hyperparamètres du notebook).
 
-    Args:
-        X_train (DataFrame): features préparées.
-        y_train (Series): cible binaire.
-
-    Returns:
-        RandomForestClassifier: modèle entraîné.
-    """
     model = RandomForestClassifier(
         n_estimators=n_estimators,
         max_depth=max_depth,
         min_samples_leaf=min_samples_leaf,
-        class_weight="balanced",
         random_state=random_state,
+        class_weight="balanced",
         n_jobs=-1,
     )
+
     model.fit(X_train, y_train)
+
     return model
 
 
+# --------------------------------------------------
+# 3. EVALUATE MODEL
+# --------------------------------------------------
+
+
 def evaluate_model(model, X_test, y_test):
-    """Évalue le modèle sur le jeu de test.
 
-    Args:
-        model: modèle entraîné (doit avoir predict et predict_proba).
-        X_test (DataFrame): features de test.
-        y_test (Series): vraies étiquettes.
-
-    Returns:
-        dict: Accuracy, Precision, Recall, F1, ROC-AUC et matrice de confusion.
-    """
     y_pred = model.predict(X_test)
     y_proba = model.predict_proba(X_test)[:, 1]
 
-    return {
+    metrics = {
         "Accuracy": accuracy_score(y_test, y_pred),
         "Precision": precision_score(y_test, y_pred, zero_division=0),
         "Recall": recall_score(y_test, y_pred, zero_division=0),
         "F1": f1_score(y_test, y_pred, zero_division=0),
         "ROC-AUC": roc_auc_score(y_test, y_proba),
-        "Confusion matrix": confusion_matrix(y_test, y_pred).tolist(),
+        "Confusion Matrix": confusion_matrix(y_test, y_pred).tolist(),
     }
+
+    return metrics
+
+
+# --------------------------------------------------
+# 4. SAVE MODEL
+# --------------------------------------------------
 
 
 def save_model(obj, path):
-    """Sauvegarde un objet (modèle ou préprocesseur) avec joblib."""
-    folder = os.path.dirname(path)
-    if folder:
-        os.makedirs(folder, exist_ok=True)
+
+    directory = os.path.dirname(path)
+
+    if directory:
+        os.makedirs(directory, exist_ok=True)
+
     joblib.dump(obj, path)
-    return path
+
+    print(f"Object saved successfully: {path}")
+
+
+# --------------------------------------------------
+# 5. LOAD MODEL
+# --------------------------------------------------
 
 
 def load_model(path):
-    """Charge un objet sauvegardé avec joblib."""
+
     if not os.path.exists(path):
-        raise FileNotFoundError(f"Modèle introuvable : {path}")
+        raise FileNotFoundError(f"File not found: {path}")
+
     return joblib.load(path)
+
+
+def setup_mlflow(tracking_uri=None, experiment_name="Adult_Census_Income"):
+    """Configure MLflow tracking."""
+    import mlflow
+
+    if tracking_uri is None:
+        tracking_uri = os.getenv("MLFLOW_TRACKING_URI", "http://127.0.0.1:5000")
+
+    mlflow.set_tracking_uri(tracking_uri)
+    mlflow.set_experiment(experiment_name)
