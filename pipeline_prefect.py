@@ -9,12 +9,18 @@ Usage :
     python pipeline_prefect.py --flow evaluate
     python pipeline_prefect.py --flow api
     python pipeline_prefect.py --flow mlflow
+    python pipeline_prefect.py --flow docker-build
+    python pipeline_prefect.py --flow docker-push
+    python pipeline_prefect.py --flow docker-run
+    python pipeline_prefect.py --flow cd
 """
 
 import argparse
 import os
 import subprocess  # nosec B404
 import sys
+import time
+import urllib.request
 
 from prefect import flow, get_run_logger, task
 
@@ -27,10 +33,22 @@ PREPROCESSOR_PATH = os.path.join(BASE_DIR, "preprocessor.joblib")
 CODE_FILES = ["model_pipeline.py", "main.py", "pipeline_prefect.py"]
 REPO_URL = "https://github.com/Roua-Boulila/ml_project.git"
 
+# Docker
+IMAGE_NAME = "roua_boulila_4das_i7_mlops"
+DOCKER_USER = "rouaboulila"
+HUB_IMAGE = f"{DOCKER_USER}/{IMAGE_NAME}:latest"
+CONTAINER_NAME = "api_prefect"
+HOST_PORT = 8001
+
 
 def run_cmd(command, cwd=None):
     """Exécuter une commande système."""
     subprocess.run(command, cwd=cwd, check=True)  # nosec B603 B607
+
+
+def docker_cmd(command, check=True):
+    """Exécuter une commande Docker depuis le dossier du projet."""
+    subprocess.run(command, cwd=BASE_DIR, check=check)  # nosec B603 B607
 
 
 # ------------------------------- TASKS -------------------------------
@@ -186,6 +204,71 @@ def launch_mlflow_task(host: str = "127.0.0.1", port: int = 5000):
     )
 
 
+# --------------------------- DOCKER TASKS ----------------------------
+@task(name="docker-build")
+def docker_build_task():
+    """Construire l'image Docker du projet."""
+    logger = get_run_logger()
+    logger.info(f"Building Docker image {IMAGE_NAME}.")
+    docker_cmd(["docker", "build", "-t", IMAGE_NAME, "."])
+    logger.info("Docker image built.")
+
+
+@task(name="docker-tag")
+def docker_tag_task():
+    """Associer le nom Docker Hub à l'image locale."""
+    logger = get_run_logger()
+    docker_cmd(["docker", "tag", IMAGE_NAME, HUB_IMAGE])
+    logger.info(f"Image tagged: {HUB_IMAGE}")
+
+
+@task(name="docker-push")
+def docker_push_task():
+    """Envoyer l'image sur Docker Hub (docker login déjà effectué)."""
+    logger = get_run_logger()
+    logger.info(f"Pushing {HUB_IMAGE} to Docker Hub.")
+    docker_cmd(["docker", "push", HUB_IMAGE])
+    logger.info("Image pushed to Docker Hub.")
+
+
+@task(name="docker-run")
+def docker_run_task():
+    """Lancer le conteneur de l'API en arrière-plan."""
+    logger = get_run_logger()
+    docker_cmd(["docker", "rm", "-f", CONTAINER_NAME], check=False)
+    docker_cmd(
+        [
+            "docker",
+            "run",
+            "-d",
+            "-p",
+            f"{HOST_PORT}:8000",
+            "--name",
+            CONTAINER_NAME,
+            IMAGE_NAME,
+        ]
+    )
+    logger.info(f"Container {CONTAINER_NAME} started on http://127.0.0.1:{HOST_PORT}")
+
+
+@task(name="docker-check")
+def docker_check_task(timeout: int = 60):
+    """Attendre que l'API réponde dans le conteneur (jusqu'à timeout secondes)."""
+    logger = get_run_logger()
+    url = f"http://127.0.0.1:{HOST_PORT}/"
+    deadline = time.time() + timeout
+    while True:
+        try:
+            with urllib.request.urlopen(url, timeout=5) as response:  # nosec B310
+                logger.info(f"API response: {response.read().decode()}")
+                return
+        except OSError as exc:
+            if time.time() > deadline:
+                raise RuntimeError(f"API injoignable après {timeout}s : {exc}") from exc
+            logger.info(f"API pas encore prête ({exc}), nouvelle tentative dans 3 s")
+            time.sleep(3)
+
+
 # ------------------------------- FLOWS -------------------------------
 @flow(name="install", log_prints=True)
 def flow_install():
@@ -246,6 +329,36 @@ def flow_mlflow_ui():
     launch_mlflow_task()
 
 
+@flow(name="docker-build", log_prints=True)
+def flow_docker_build():
+    """Construction de l'image Docker."""
+    docker_build_task()
+
+
+@flow(name="docker-push", log_prints=True)
+def flow_docker_push():
+    """Tag et push de l'image sur Docker Hub."""
+    docker_tag_task()
+    docker_push_task()
+
+
+@flow(name="docker-run", log_prints=True)
+def flow_docker_run():
+    """Lancement du conteneur et vérification de l'API."""
+    docker_run_task()
+    docker_check_task()
+
+
+@flow(name="cd", log_prints=True)
+def flow_cd():
+    """Flow CD : build, tag, push sur Docker Hub, run et vérification."""
+    docker_build_task()
+    docker_tag_task()
+    docker_push_task()
+    docker_run_task()
+    docker_check_task()
+
+
 FLOWS = {
     "install": flow_install,
     "code": flow_code,
@@ -254,6 +367,10 @@ FLOWS = {
     "evaluate": flow_evaluate,
     "api": flow_api,
     "mlflow": flow_mlflow_ui,
+    "docker-build": flow_docker_build,
+    "docker-push": flow_docker_push,
+    "docker-run": flow_docker_run,
+    "cd": flow_cd,
 }
 
 

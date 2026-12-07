@@ -172,3 +172,44 @@ def setup_mlflow(tracking_uri=None, experiment_name="Adult_Census_Income"):
 
     mlflow.set_tracking_uri(tracking_uri)
     mlflow.set_experiment(experiment_name)
+
+
+# --------------------------------------------------
+# 7. PREDICT
+# --------------------------------------------------
+
+
+def predict(model, preprocessor, data):
+    """Prédit le revenu (<=50K / >50K) pour un individu.
+
+    Args:
+        model: modèle entraîné (RandomForest).
+        preprocessor: ColumnTransformer ajusté à l'entraînement.
+        data (dict): caractéristiques avec les noms de colonnes du dataset
+            (ex. "education-num", "capital-gain").
+
+    Returns:
+        dict: prediction (0 ou 1), label et probability_over_50K.
+    """
+    df = pd.DataFrame([data])
+
+    # Même regroupement des catégories rares qu'à l'entraînement
+    cat_columns = preprocessor.transformers_[1][2]
+    known = dict(zip(cat_columns, preprocessor.named_transformers_["cat"].categories_))
+    for col in ["workclass", "native-country"]:
+        if df.loc[0, col] not in known[col] and "Other" in known[col]:
+            df[col] = "Other"
+
+    # Même transformation logarithmique
+    df["capital-gain"] = np.log1p(df["capital-gain"])
+    df["capital-loss"] = np.log1p(df["capital-loss"])
+
+    X = preprocessor.transform(df)
+    prediction = int(model.predict(X)[0])
+    probability = float(model.predict_proba(X)[0][1])
+
+    return {
+        "prediction": prediction,
+        "label": ">50K" if prediction == 1 else "<=50K",
+        "probability_over_50K": round(probability, 4),
+    }

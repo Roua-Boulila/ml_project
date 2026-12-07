@@ -15,3 +15,7 @@ uvicorn.log
 *.bak
 *.bak2
 .pytest_cache/
+*.bak
+*.bak2
+*.bak
+*.bak2

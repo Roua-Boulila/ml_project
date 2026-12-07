@@ -1,0 +1,13 @@
+venv/
+__pycache__/
+mlartifacts/
+mlruns/
+mlflow.db
+uvicorn.log
+*.bak
+*.bak2
+*.pkl
+*.png
+.git/
+.pytest_cache/
+adult.data
